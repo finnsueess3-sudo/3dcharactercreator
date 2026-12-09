@@ -1,28 +1,44 @@
-# Build the sample characters plus a selectable Miami-themed cast.
-name: Build characters
+
+name: Build Miami characters
 
 on:
   workflow_dispatch:
     inputs:
-      presets:
-        description: 'Comma-separated Ara presets to build'
-        type: string
-        default: 'The Gangster,The Miami Dealer,The Mob Boss,The Professional Hitman,The Masked Robber,The Getaway Driver,The Street Racer,The Police Officer (USA),The Motorcycle Cop,The Beach Dude,The Female Executive,The Corporate High-Flier'
-        required: true
-      formats:
-        description: 'glb, fbx, obj or zip, comma-separated'
-        type: string
-        default: 'glb'
-        required: true
-      detail:
-        description: 'Mesh detail'
+      mode:
+        description: "List available presets or build characters"
         type: choice
-        options: [low, medium, high]
-        default: medium
-      animations:
-        description: 'Animation clip IDs or groups, comma-separated'
+        options:
+          - list-presets
+          - build
+        default: list-presets
+        required: true
+
+      presets:
+        description: "Comma-separated Ara presets to build"
         type: string
-        default: 'idle,walk,run'
+        default: ""
+        required: false
+
+      formats:
+        description: "Export formats"
+        type: string
+        default: "glb"
+        required: true
+
+      detail:
+        description: "Character detail"
+        type: choice
+        options:
+          - low
+          - medium
+          - high
+        default: high
+        required: true
+
+      animations:
+        description: "Animation clips"
+        type: string
+        default: "idle,walk,run"
         required: true
 
 permissions:
@@ -31,19 +47,34 @@ permissions:
 jobs:
   characters:
     runs-on: ubuntu-latest
+
     env:
-      ARA3D_VERSION: 0.9.0
+      ARA3D_VERSION: "0.9.0"
       ARA3D_CACHE: ${{ github.workspace }}/.ara3d-cache
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: 20
-      - uses: actions/cache@v4
+
+      - name: Cache Ara 3D data
+        uses: actions/cache@v4
         with:
           path: .ara3d-cache
           key: ara3d-data-${{ env.ARA3D_VERSION }}
-      - name: Build Miami cast and sample characters
+
+      - name: List available Ara 3D presets
+        if: ${{ inputs.mode == 'list-presets' }}
+        run: |
+          echo "Listing available Ara 3D presets..."
+          npx -y "ara3d@$ARA3D_VERSION" presets
+
+      - name: Build Miami character pack
+        if: ${{ inputs.mode == 'build' }}
         env:
           PRESETS: ${{ inputs.presets }}
           FORMATS: ${{ inputs.formats }}
@@ -51,31 +82,44 @@ jobs:
           ANIMATIONS: ${{ inputs.animations }}
         run: |
           args=()
-          # Keep the two example character files from the original workflow.
+
+          # Include the original example characters.
           for file in examples/ci-characters/characters/*.json; do
-            args+=(--params "$file")
+            if [ -f "$file" ]; then
+              args+=(--params "$file")
+            fi
           done
 
-          # Ara accepts --preset repeatedly.
+          # Add selected character presets.
           IFS=',' read -ra preset_list <<< "$PRESETS"
+
           for preset in "${preset_list[@]}"; do
             preset="$(echo "$preset" | xargs)"
+
             if [ -n "$preset" ]; then
               args+=(--preset "$preset")
             fi
           done
 
           if [ "${#args[@]}" -eq 0 ]; then
-            echo "No character presets or parameter files were selected."
+            echo "No presets or character files selected."
             exit 1
           fi
+
+          echo "Building characters..."
+          echo "Formats: $FORMATS"
+          echo "Detail: $DETAIL"
+          echo "Animations: $ANIMATIONS"
 
           npx -y "ara3d@$ARA3D_VERSION" export "${args[@]}" \
             --formats "$FORMATS" \
             --detail "$DETAIL" \
             --animations "$ANIMATIONS" \
             --out characters
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload GLB character pack
+        if: ${{ inputs.mode == 'build' }}
+        uses: actions/upload-artifact@v4
         with:
           name: miami-character-pack
           path: characters
