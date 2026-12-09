@@ -1,24 +1,29 @@
-# Builds the character files in examples/ci-characters/characters/ with the ara3d command-line tool and uploads the
-# models as a download on the run. Manual: run it from the Actions tab. To build whenever a character file changes,
-# add under `on:`
-#   push: { paths: ['examples/ci-characters/characters/**'] }
-# The character data (about 50 MB) downloads on the first run and is cached for later runs of the same ara3d version.
+# Build the sample characters plus a selectable Miami-themed cast.
 name: Build characters
 
 on:
   workflow_dispatch:
     inputs:
+      presets:
+        description: 'Comma-separated Ara presets to build'
+        type: string
+        default: 'The Gangster,The Miami Dealer,The Mob Boss,The Professional Hitman,The Masked Robber,The Getaway Driver,The Street Racer,The Police Officer (USA),The Motorcycle Cop,The Beach Dude,The Female Executive,The Corporate High-Flier'
+        required: true
       formats:
         description: 'glb, fbx, obj or zip, comma-separated'
+        type: string
         default: 'glb'
+        required: true
       detail:
         description: 'Mesh detail'
         type: choice
         options: [low, medium, high]
         default: medium
       animations:
-        description: 'Clip IDs or groups, comma-separated (see npx ara3d animations)'
+        description: 'Animation clip IDs or groups, comma-separated'
+        type: string
         default: 'idle,walk,run'
+        required: true
 
 permissions:
   contents: read
@@ -27,7 +32,6 @@ jobs:
   characters:
     runs-on: ubuntu-latest
     env:
-      # A fixed version: the same character files always build the same models. Raise it to update.
       ARA3D_VERSION: 0.9.0
       ARA3D_CACHE: ${{ github.workspace }}/.ara3d-cache
     steps:
@@ -39,16 +43,40 @@ jobs:
         with:
           path: .ara3d-cache
           key: ara3d-data-${{ env.ARA3D_VERSION }}
-      - name: Build the characters
+      - name: Build Miami cast and sample characters
         env:
+          PRESETS: ${{ inputs.presets }}
           FORMATS: ${{ inputs.formats }}
           DETAIL: ${{ inputs.detail }}
           ANIMATIONS: ${{ inputs.animations }}
         run: |
-          params=()
-          for file in examples/ci-characters/characters/*.json; do params+=(--params "$file"); done
-          npx -y "ara3d@$ARA3D_VERSION" export "${params[@]}" --formats "$FORMATS" --detail "$DETAIL" --animations "$ANIMATIONS" --out characters
+          args=()
+          # Keep the two example character files from the original workflow.
+          for file in examples/ci-characters/characters/*.json; do
+            args+=(--params "$file")
+          done
+
+          # Ara accepts --preset repeatedly.
+          IFS=',' read -ra preset_list <<< "$PRESETS"
+          for preset in "${preset_list[@]}"; do
+            preset="$(echo "$preset" | xargs)"
+            if [ -n "$preset" ]; then
+              args+=(--preset "$preset")
+            fi
+          done
+
+          if [ "${#args[@]}" -eq 0 ]; then
+            echo "No character presets or parameter files were selected."
+            exit 1
+          fi
+
+          npx -y "ara3d@$ARA3D_VERSION" export "${args[@]}" \
+            --formats "$FORMATS" \
+            --detail "$DETAIL" \
+            --animations "$ANIMATIONS" \
+            --out characters
       - uses: actions/upload-artifact@v4
         with:
-          name: characters
+          name: miami-character-pack
           path: characters
+          if-no-files-found: error
