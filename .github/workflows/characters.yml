@@ -1,32 +1,32 @@
-
-name: Build Miami characters
+name: Build Miami characters + weapons
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "List available presets or build characters"
+        description: "Choose what to build"
         type: choice
         options:
           - list-presets
           - build
-        default: list-presets
+          - build-weapons
+        default: build-weapons
         required: true
 
       presets:
-        description: "Comma-separated Ara presets to build"
+        description: "Comma-separated Ara presets to build (character mode only)"
         type: string
         default: ""
         required: false
 
       formats:
-        description: "Export formats"
+        description: "Export formats (character mode only)"
         type: string
         default: "glb"
         required: true
 
       detail:
-        description: "Character detail"
+        description: "Character detail (character mode only)"
         type: choice
         options:
           - low
@@ -36,16 +36,33 @@ on:
         required: true
 
       animations:
-        description: "Animation clips"
+        description: "Weapon animation groups/clips, e.g. locomotion,shooter"
         type: string
-        default: "idle,walk,run"
+        default: "locomotion,shooter"
         required: true
+
+      weapon:
+        description: "Weapon props to export"
+        type: choice
+        options:
+          - rifle
+          - pistol
+          - both
+        default: both
+        required: true
+
+      model_path:
+        description: "Optional path to your existing rigged character model in the repository (GLB/GLTF/VRM/FBX). Leave empty to use The Soldier as a rig reference."
+        type: string
+        default: ""
+        required: false
 
 permissions:
   contents: read
 
 jobs:
   characters:
+    if: ${{ inputs.mode == 'list-presets' || inputs.mode == 'build' }}
     runs-on: ubuntu-latest
 
     env:
@@ -70,7 +87,6 @@ jobs:
       - name: List available Ara 3D presets
         if: ${{ inputs.mode == 'list-presets' }}
         run: |
-          echo "Listing available Ara 3D presets..."
           npx -y "ara3d@$ARA3D_VERSION" presets
 
       - name: Build Miami character pack
@@ -83,19 +99,15 @@ jobs:
         run: |
           args=()
 
-          # Include the original example characters.
           for file in examples/ci-characters/characters/*.json; do
             if [ -f "$file" ]; then
               args+=(--params "$file")
             fi
           done
 
-          # Add selected character presets.
           IFS=',' read -ra preset_list <<< "$PRESETS"
-
           for preset in "${preset_list[@]}"; do
             preset="$(echo "$preset" | xargs)"
-
             if [ -n "$preset" ]; then
               args+=(--preset "$preset")
             fi
@@ -105,11 +117,6 @@ jobs:
             echo "No presets or character files selected."
             exit 1
           fi
-
-          echo "Building characters..."
-          echo "Formats: $FORMATS"
-          echo "Detail: $DETAIL"
-          echo "Animations: $ANIMATIONS"
 
           npx -y "ara3d@$ARA3D_VERSION" export "${args[@]}" \
             --formats "$FORMATS" \
@@ -123,4 +130,124 @@ jobs:
         with:
           name: miami-character-pack
           path: characters
+          if-no-files-found: error
+
+  weapons:
+    if: ${{ inputs.mode == 'build-weapons' }}
+    runs-on: ubuntu-latest
+
+    env:
+      ARA3D_VERSION: "0.9.0"
+      ARA3D_CACHE: ${{ github.workspace }}/.ara3d-cache
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Cache Ara 3D data
+        uses: actions/cache@v4
+        with:
+          path: .ara3d-cache
+          key: ara3d-data-${{ env.ARA3D_VERSION }}
+
+      - name: Build weapon props and skeleton-only animation clips
+        env:
+          WEAPON: ${{ inputs.weapon }}
+          MODEL_PATH: ${{ inputs.model_path }}
+          ANIMATIONS: ${{ inputs.animations }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/raw build/miami-weapons
+
+          if [ "$WEAPON" = "both" ]; then
+            weapons=(rifle pistol)
+          else
+            weapons=("$WEAPON")
+          fi
+
+          for weapon in "${weapons[@]}"; do
+            raw_dir="build/raw/$weapon"
+            extract_dir="build/extracted/$weapon"
+            output_dir="build/miami-weapons/$weapon"
+            mkdir -p "$raw_dir" "$extract_dir" "$output_dir/animations"
+
+            args=(--weapon "$weapon" --animations "$ANIMATIONS"
+                  --separate-clips --separate-props --formats glb
+                  --root-motion --out "$raw_dir")
+
+            if [ -n "$MODEL_PATH" ]; then
+              if [ ! -f "$MODEL_PATH" ]; then
+                echo "MODEL_PATH does not exist in the repository: $MODEL_PATH"
+                exit 1
+              fi
+              args+=(--model "$MODEL_PATH")
+            else
+              # Reference rig only. The character mesh is removed from the final pack.
+              args+=(--preset "The Soldier")
+            fi
+
+            echo "Building $weapon prop and selected animation clips..."
+            npx -y "ara3d@$ARA3D_VERSION" export "${args[@]}"
+
+            archive="$(find "$raw_dir" -type f -name '*.zip' -print -quit)"
+            if [ -z "$archive" ]; then
+              echo "Ara did not produce the expected separate-clips ZIP for $weapon."
+              find "$raw_dir" -maxdepth 3 -type f -print
+              exit 1
+            fi
+
+            unzip -q "$archive" -d "$extract_dir"
+
+            prop="$(find "$extract_dir" -type f -name "*_$weapon.glb" -print -quit)"
+            if [ -z "$prop" ]; then
+              echo "Could not find the separate $weapon prop in the Ara export."
+              find "$extract_dir" -type f -print
+              exit 1
+            fi
+            cp "$prop" "$output_dir/weapon.glb"
+
+            find "$extract_dir" -type f -name '*@*.glb' -exec cp '{}' "$output_dir/animations/" \;
+
+            rig="$(find "$extract_dir" -type f -name '*.rig.json' -print -quit)"
+            if [ -n "$rig" ] && [ ! -f build/miami-weapons/rig.json ]; then
+              cp "$rig" build/miami-weapons/rig.json
+            fi
+
+            if [ -z "$(find "$output_dir/animations" -type f -name '*.glb' -print -quit)" ]; then
+              echo "No skeleton-only animation clips were found for $weapon."
+              exit 1
+            fi
+          done
+
+          cat > build/miami-weapons/README.txt <<'EOF'
+          MIAMI SAINTS - WEAPONS AND ANIMATIONS
+
+          This pack contains weapon prop GLBs and skeleton-only animation clips.
+          No character mesh is included.
+
+          Folders:
+            rifle/weapon.glb       Separate rifle prop, origin at the grip
+            pistol/weapon.glb      Separate pistol prop, origin at the grip
+            */animations/          One GLB per selected animation clip
+            rig.json               Reference skeleton/bind-pose description
+
+          Attach rifle and pistol props to the character's WeaponR socket.
+          The Ara WeaponR socket is centred in the closed right-hand grip.
+          Its +Y axis follows the grip/barrel axis; +Z points toward the knuckles.
+
+          Animation files are skeleton-only. They use the exported rig's bone names.
+          Retarget them to your existing character if its skeleton differs.
+          The selected animation groups/clips are controlled by the Actions input.
+          EOF
+
+      - name: Upload weapons and animations only
+        uses: actions/upload-artifact@v4
+        with:
+          name: miami-weapons-and-animations
+          path: build/miami-weapons
           if-no-files-found: error
